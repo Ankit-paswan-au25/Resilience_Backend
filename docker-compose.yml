@@ -1,0 +1,87 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_DATABASE: resilliance
+      MYSQL_USER: app
+      MYSQL_PASSWORD: apppassword
+    ports:
+      - '3307:3306'
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: [ 'CMD', 'mysqladmin', 'ping', '-h', '127.0.0.1', '-uroot', '-prootpassword' ]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - '6380:6379'
+    healthcheck:
+      test: [ 'CMD', 'redis-cli', 'ping' ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - '3000:3000'
+    environment:
+      NODE_ENV: production
+      PORT: '3000'
+      DATABASE_URL: mysql://app:apppassword@mysql:3306/resilliance
+      REDIS_HOST: redis
+      REDIS_PORT: '6379'
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret-change-in-production}
+      # Canonical in-cluster URL for POST /events targetUrl (see src/config/webhookTargets.ts)
+      MOCK_RECEIVER_WEBHOOK_URL: http://mock-receiver:4001/webhook
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: >
+      sh -c "npx prisma migrate deploy && node dist/server.js"
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      NODE_ENV: production
+      PORT: '3000'
+      DATABASE_URL: mysql://app:apppassword@mysql:3306/resilliance
+      REDIS_HOST: redis
+      REDIS_PORT: '6379'
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret-change-in-production}
+      MOCK_RECEIVER_WEBHOOK_URL: http://mock-receiver:4001/webhook
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: always
+    command: >
+      sh -c "npx prisma migrate deploy && npm run worker"
+
+  # Listens on MOCK_WEBHOOK_PORT inside the container (4001); host maps 4001:4001.
+  mock-receiver:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - '4001:4001'
+    environment:
+      MOCK_WEBHOOK_PORT: '4001'
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-webhook-secret-change-in-production}
+    command: [ 'node', 'dist/dev/mockWebhookReceiver.js' ]
+
+volumes:
+  mysql_data:
